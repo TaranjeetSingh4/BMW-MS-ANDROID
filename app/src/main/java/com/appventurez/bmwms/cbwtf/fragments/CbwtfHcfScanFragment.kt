@@ -71,6 +71,8 @@ import com.android.volley.Response
 import com.android.volley.toolbox.StringRequest
 
 import com.bumptech.glide.Glide
+import com.bumptech.glide.Priority
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.github.douglasjunior.bluetoothclassiclibrary.BluetoothStatus
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.ResolvableApiException
@@ -183,6 +185,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
     private var add_weight_button: MaterialButton? = null
     private var submit_button: MaterialButton? = null
+    private var isSubmissionInProgress = false
 
     private val hospitalModels: MutableList<HospitalModel> = ArrayList()
     private var hospitalAdapter: HospitalAdapter? = null
@@ -315,40 +318,93 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
     private val takePhotoLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            Log.d(TAG, "takePhotoLauncher RESULT_OK, currentPhotoPath=$currentPhotoPath")
+            var fileSaved = false
             if (!currentPhotoPath.isNullOrEmpty()) {
                 val file = File(currentPhotoPath!!)
-                if (file.exists()) {
+                if (file.exists() && file.length() > 0) {
                     compressImageFile(currentPhotoPath!!)
                     updateMainPhotoUI()
+                    fileSaved = true
                 }
             }
+
+            if (!fileSaved) {
+                // Fallback: Check if camera returned bitmap thumbnail in result extras
+                val bundle = result.data?.extras
+                val bitmap = bundle?.get("data") as? Bitmap
+                if (bitmap != null) {
+                    try {
+                        val photoFile = createImageFile()
+                        currentPhotoPath = photoFile.absolutePath
+                        val fos = FileOutputStream(photoFile)
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                        fos.flush()
+                        fos.close()
+                        compressImageFile(currentPhotoPath!!)
+                        updateMainPhotoUI()
+                        fileSaved = true
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error saving fallback bitmap from camera result", e)
+                    }
+                }
+            }
+
+            if (!fileSaved) {
+                showToast("Failed to save captured photo. Please try again.")
+                updateMainPhotoUI()
+            }
         } else {
-            currentPhotoPath = null
-            updateMainPhotoUI()
+            Log.d(TAG, "takePhotoLauncher canceled or failed, resultCode=${result.resultCode}")
+            if (currentPhotoPath != null && File(currentPhotoPath!!).exists() && File(currentPhotoPath!!).length() > 0) {
+                updateMainPhotoUI()
+            } else {
+                currentPhotoPath = null
+                updateMainPhotoUI()
+            }
         }
     }
 
     private fun dispatchTakePictureIntent() {
         val takePictureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-        if (takePictureIntent.resolveActivity(requireActivity().packageManager) != null) {
-            val photoFile: File? = try {
-                createImageFile()
-            } catch (ex: IOException) {
-                Log.e(TAG, "Error creating image file", ex)
-                null
-            }
-            if (photoFile != null) {
-                currentPhotoPath = photoFile.absolutePath
-                val photoURI: Uri = FileProvider.getUriForFile(
-                    requireContext(),
-                    "${requireActivity().packageName}.provider",
-                    photoFile
-                )
-                takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoURI)
-                takePhotoLauncher.launch(takePictureIntent)
-            }
-        } else {
+        val photoFile: File? = try {
+            createImageFile()
+        } catch (ex: IOException) {
+            Log.e(TAG, "Error creating image file", ex)
+            null
+        }
+
+        if (photoFile == null) {
+            showToast("Unable to create file for photo storage")
+            return
+        }
+
+        currentPhotoPath = photoFile.absolutePath
+        val photoURI: Uri = FileProvider.getUriForFile(
+            requireContext(),
+            "${requireActivity().packageName}.provider",
+            photoFile
+        )
+
+        takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoURI)
+        takePictureIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+
+        val pm = requireContext().packageManager
+        val resInfoList = pm.queryIntentActivities(takePictureIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        for (resolveInfo in resInfoList) {
+            val packageName = resolveInfo.activityInfo.packageName
+            requireContext().grantUriPermission(
+                packageName,
+                photoURI,
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+
+        try {
             takePhotoLauncher.launch(takePictureIntent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error launching camera intent", e)
+            showToast("No camera application found to perform operation")
         }
     }
 
@@ -380,7 +436,24 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
         getQRData(AppStrings.get_all_report)
     }
 
+    private fun beginSubmission(): Boolean {
+        if (isSubmissionInProgress) return false
+
+        isSubmissionInProgress = true
+        submit_button?.isEnabled = false
+        submit_button?.text = getString(R.string.submitting)
+        return true
+    }
+
+    private fun finishSubmission() {
+        isSubmissionInProgress = false
+        submit_button?.isEnabled = true
+        submit_button?.setText(R.string.submit)
+        loading_ll?.visibility = View.GONE
+    }
+
     private fun submitRescan() {
+        if (isSubmissionInProgress) return
         if (currentPhotoPath.isNullOrEmpty() || !File(currentPhotoPath!!).exists()) {
             showToast("Please capture weighing scale photo using camera first")
             return
@@ -445,39 +518,49 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             .post(requestBody)
             .build()
 
+        if (!beginSubmission()) return
+
         RetrofitClient.okHttpClient.newCall(request).enqueue(object : OkHttpCallback {
             override fun onFailure(call: OkHttpCall, e: IOException) {
                 Log.e(TAG, "===== [RESCAN FAILED] =====")
                 Log.e(TAG, "URL: $url | Error: ${e.message}", e)
                 Log.e(TAG, "==========================")
                 activity?.runOnUiThread {
-                    if (loading_ll != null) loading_ll!!.visibility = View.GONE
+                    finishSubmission()
                     showToast("Network Error: ${e.localizedMessage}")
                 }
             }
 
             override fun onResponse(call: OkHttpCall, response: OkHttpResponse) {
-                val responseStr = response.body?.string() ?: ""
+                val httpRequestSucceeded = response.isSuccessful
+                val responseStr = try {
+                    response.use { it.body?.string() ?: "" }
+                } catch (e: IOException) {
+                    Log.e(TAG, "Unable to read rescan response", e)
+                    activity?.runOnUiThread {
+                        finishSubmission()
+                        showToast("Error processing response")
+                    }
+                    return
+                }
                 Log.d(TAG, "===== [RESCAN RESPONSE] =====")
                 Log.d(TAG, "URL: $url | Response: $responseStr")
                 Log.d(TAG, "=============================")
 
                 activity?.runOnUiThread {
+                    finishSubmission()
                     try {
                         val jsonObject = JSONObject(responseStr)
-                        if (jsonObject.optString("status").equals("success", ignoreCase = true)) {
-                            if (loading_ll != null) loading_ll!!.visibility = View.GONE
+                        if (httpRequestSucceeded && jsonObject.optString("status").equals("success", ignoreCase = true)) {
                             val msg = jsonObject.optString("message", "Successfully uploaded all rescans.")
                             showToast(msg)
                             resetFormAndPhotoUI()
                         } else {
-                            if (loading_ll != null) loading_ll!!.visibility = View.GONE
                             val msg = jsonObject.optString("message", "Rescan Submission Failed")
                             showToast(msg)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "submitRescan Exception: ", e)
-                        if (loading_ll != null) loading_ll!!.visibility = View.GONE
                         showToast("Error processing response")
                     }
                 }
@@ -486,6 +569,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
     }
 
     private fun submitFirstScan() {
+        if (isSubmissionInProgress) return
         if (currentPhotoPath.isNullOrEmpty() || !File(currentPhotoPath!!).exists()) {
             showToast("Please capture weighing scale photo using camera first")
             return
@@ -554,39 +638,49 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             .post(requestBody)
             .build()
 
+        if (!beginSubmission()) return
+
         RetrofitClient.okHttpClient.newCall(request).enqueue(object : OkHttpCallback {
             override fun onFailure(call: OkHttpCall, e: IOException) {
                 Log.e(TAG, "===== [FIRST SCAN FAILED] =====")
                 Log.e(TAG, "URL: $url | Error: ${e.message}", e)
                 Log.e(TAG, "===============================")
                 activity?.runOnUiThread {
-                    if (loading_ll != null) loading_ll!!.visibility = View.GONE
+                    finishSubmission()
                     showToast("Network Error: ${e.localizedMessage}")
                 }
             }
 
             override fun onResponse(call: OkHttpCall, response: OkHttpResponse) {
-                val responseStr = response.body?.string() ?: ""
+                val httpRequestSucceeded = response.isSuccessful
+                val responseStr = try {
+                    response.use { it.body?.string() ?: "" }
+                } catch (e: IOException) {
+                    Log.e(TAG, "Unable to read first scan response", e)
+                    activity?.runOnUiThread {
+                        finishSubmission()
+                        showToast("Error processing response")
+                    }
+                    return
+                }
                 Log.d(TAG, "===== [FIRST SCAN RESPONSE] =====")
                 Log.d(TAG, "URL: $url | Response: $responseStr")
                 Log.d(TAG, "=================================")
 
                 activity?.runOnUiThread {
+                    finishSubmission()
                     try {
                         val jsonObject = JSONObject(responseStr)
-                        if (jsonObject.optString("status").equals("success", ignoreCase = true)) {
-                            if (loading_ll != null) loading_ll!!.visibility = View.GONE
+                        if (httpRequestSucceeded && jsonObject.optString("status").equals("success", ignoreCase = true)) {
                             val msg = jsonObject.optString("message", "Successfully uploaded data!")
                             showToast(msg)
                             resetFormAndPhotoUI()
                         } else {
-                            if (loading_ll != null) loading_ll!!.visibility = View.GONE
                             val msg = jsonObject.optString("message", "Submission Failed")
                             showToast(msg)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "submitFirstScan Exception: ", e)
-                        if (loading_ll != null) loading_ll!!.visibility = View.GONE
                         showToast("Error processing response")
                     }
                 }
@@ -606,6 +700,11 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             fusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(requireActivity())
             geocoder = Geocoder(requireContext())
             checkLocationPermission()
+            preloadSamplePhoto()
+
+            if (savedInstanceState != null && currentPhotoPath.isNullOrEmpty()) {
+                currentPhotoPath = savedInstanceState.getString("KEY_CURRENT_PHOTO_PATH")
+            }
 
             val args = arguments
             if (args != null) {
@@ -644,23 +743,33 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
             val samplePhotoInfoLayout = rootView!!.findViewById<View>(R.id.sample_photo_info_layout)
             samplePhotoInfoLayout?.setOnClickListener {
-                showSampleImageDialog("Biomedical Waste Weighing Station", "http://staging16.dgmhup.in/images/Biomedical%20Waste%20Weighing%20Station.png")
+                showSampleImageDialog("Biomedical Waste Weighing Station", SAMPLE_WEIGHING_PHOTO_URL)
+            }
+
+            val onCaptureAction = {
+                if (getCameraPermission()) {
+                    dispatchTakePictureIntent()
+                } else {
+                    showToast("Camera permission required to capture photo")
+                }
             }
 
             captureWeighingPhotoButton!!.setOnClickListener {
-                if (getCameraPermission()) {
-                    dispatchTakePictureIntent()
-                } else {
-                    showToast("Camera permission required to capture photo")
-                }
+                showSampleImageDialog(
+                    title = "Biomedical Waste Weighing Station",
+                    photoPath = SAMPLE_WEIGHING_PHOTO_URL,
+                    showCaptureButton = true,
+                    onCaptureClick = onCaptureAction
+                )
             }
 
             weighingPhotoRetakeBtn!!.setOnClickListener {
-                if (getCameraPermission()) {
-                    dispatchTakePictureIntent()
-                } else {
-                    showToast("Camera permission required to capture photo")
-                }
+                showSampleImageDialog(
+                    title = "Biomedical Waste Weighing Station",
+                    photoPath = SAMPLE_WEIGHING_PHOTO_URL,
+                    showCaptureButton = true,
+                    onCaptureClick = onCaptureAction
+                )
             }
 
             weighingPhotoRemoveBtn!!.setOnClickListener {
@@ -750,6 +859,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
             submit_button!!.setOnClickListener {
                 Log.d("TAG", "onClick: HCF Scan ")
+                if (isSubmissionInProgress) return@setOnClickListener
                 if (hospitalModels.isEmpty()) {
                     showToast("No waste bags added to submit")
                     return@setOnClickListener
@@ -982,14 +1092,18 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
     }
 
     fun checkLocationPermission() {
-        Dexter.withContext(requireContext()).withPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).withListener(object : MultiplePermissionsListener {
+        val context = context ?: return
+        Dexter.withContext(context).withPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).withListener(object : MultiplePermissionsListener {
             override fun onPermissionsChecked(multiplePermissionsReport: MultiplePermissionsReport) {
+                // Dexter may deliver the result after this fragment has been removed.
+                if (!isAdded || view == null) return
                 if (multiplePermissionsReport.areAllPermissionsGranted()) {
                     checkLocationSetting()
                 } else {
-                    AlertDialog.Builder(requireContext())
+                    AlertDialog.Builder(context)
                         .setMessage("Grant location permission to continue\nApp permissions > Location > Allow")
                         .setPositiveButton("Setting") { _, _ ->
+                            if (!isAdded) return@setPositiveButton
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                             val uri = Uri.fromParts("package", requireActivity().packageName, null)
                             intent.data = uri
@@ -1006,6 +1120,8 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
     @SuppressLint("MissingPermission")
     fun checkLocationSetting() {
+        val context = context ?: return
+        if (!isAdded || view == null) return
         val locationRequest = LocationRequest.create()
         locationRequest.priority = LocationRequest.PRIORITY_HIGH_ACCURACY
         locationRequest.interval = (30 * 1000).toLong()
@@ -1014,9 +1130,10 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
         val builder = LocationSettingsRequest.Builder().addLocationRequest(locationRequest)
         builder.setAlwaysShow(true)
 
-        val task = LocationServices.getSettingsClient(requireContext()).checkLocationSettings(builder.build())
+        val task = LocationServices.getSettingsClient(context).checkLocationSettings(builder.build())
 
         task.addOnCompleteListener { task1 ->
+            if (!isAdded || view == null) return@addOnCompleteListener
             try {
                 task1.getResult(ApiException::class.java)
                 isLocationGranted = true
@@ -1029,6 +1146,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
                         return this
                     }
                 }).addOnSuccessListener { location ->
+                    if (!isAdded || view == null) return@addOnSuccessListener
                     if (location != null) {
                         latitude = location.latitude
                         longitude = location.longitude
@@ -1461,6 +1579,11 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("KEY_CURRENT_PHOTO_PATH", currentPhotoPath)
+    }
+
     interface RescanCallback {
         fun onResult(qrAlreadyScanned: Boolean, qrSwitch: Boolean, data: JSONObject)
     }
@@ -1810,8 +1933,23 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
         VolleySingleton.getInstance(requireContext()).addToRequestQueue(request)
     }
 
-    private fun showSampleImageDialog(title: String, photoPath: String) {
-        if (photoPath.isEmpty()) return
+    private fun preloadSamplePhoto() {
+        if (isAdded && context != null) {
+            Glide.with(requireContext())
+                .load(SAMPLE_WEIGHING_PHOTO_URL)
+                .diskCacheStrategy(DiskCacheStrategy.ALL)
+                .priority(Priority.HIGH)
+                .preload()
+        }
+    }
+
+    private fun showSampleImageDialog(
+        title: String,
+        photoPath: String,
+        showCaptureButton: Boolean = false,
+        onCaptureClick: (() -> Unit)? = null
+    ) {
+        if (photoPath.isEmpty() || !isAdded) return
 
         val fullUrl = if (photoPath.startsWith("http://") || photoPath.startsWith("https://")) {
             photoPath
@@ -1823,18 +1961,24 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
         }
 
         val view = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_image_viewer, null)
-        val dialog = Dialog(requireContext(), android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        view.clipToOutline = true
+
+        val dialog = Dialog(requireContext())
         dialog.setContentView(view)
 
         if (dialog.window != null) {
-            dialog.window!!.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            dialog.window!!.setBackgroundDrawableResource(android.R.color.black)
+            val displayMetrics = resources.displayMetrics
+            val width = (displayMetrics.widthPixels * 0.90).toInt()
+            val height = (displayMetrics.heightPixels * 0.70).toInt()
+            dialog.window!!.setLayout(width, height)
+            dialog.window!!.setBackgroundDrawableResource(android.R.color.transparent)
         }
 
         val titleTv = view.findViewById<TextView>(R.id.dialog_image_title)
         val imageView = view.findViewById<ImageView>(R.id.dialog_image_view)
         val closeBtn = view.findViewById<ImageView>(R.id.dialog_image_close)
         val progressBar = view.findViewById<ProgressBar>(R.id.dialog_image_progress)
+        val captureBtn = view.findViewById<MaterialButton>(R.id.dialog_capture_button)
 
         titleTv.text = title
 
@@ -1842,8 +1986,20 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             progressBar.visibility = View.VISIBLE
         }
 
+        // Initially hide capture button while loading
+        captureBtn?.visibility = View.GONE
+        if (showCaptureButton && captureBtn != null) {
+            captureBtn.setOnClickListener {
+                dialog.dismiss()
+                onCaptureClick?.invoke()
+            }
+        }
+
         Glide.with(requireContext())
             .load(fullUrl)
+            .diskCacheStrategy(DiskCacheStrategy.ALL)
+            .priority(Priority.IMMEDIATE)
+            .dontAnimate()
             .listener(object : com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable> {
                 override fun onLoadFailed(
                     e: com.bumptech.glide.load.engine.GlideException?,
@@ -1863,6 +2019,9 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
                     isFirstResource: Boolean
                 ): Boolean {
                     progressBar?.visibility = View.GONE
+                    if (showCaptureButton) {
+                        captureBtn?.visibility = View.VISIBLE
+                    }
                     return false
                 }
             })
@@ -1874,5 +2033,6 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
     companion object {
         private const val TAG = "CbwtfHcfScanFragment"
+        private const val SAMPLE_WEIGHING_PHOTO_URL = "http://staging16.dgmhup.in/images/Biomedical%20Waste%20Weighing%20Station.png"
     }
 }
