@@ -7,6 +7,7 @@
         </trust-anchors>
     </base-config>
     <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">dgmhup.in</domain>
         <domain includeSubdomains="true">bmwms.dgmhup.in</domain>
         <domain includeSubdomains="true">staging16.dgmhup.in</domain>
         <trust-anchors>

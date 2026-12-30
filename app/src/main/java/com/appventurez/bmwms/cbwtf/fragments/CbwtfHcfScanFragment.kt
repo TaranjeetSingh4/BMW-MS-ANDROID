@@ -704,7 +704,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
             val samplePhotoInfoLayout = rootView!!.findViewById<View>(R.id.sample_photo_info_layout)
             samplePhotoInfoLayout?.setOnClickListener {
-                showSampleImageDialog("Biomedical Waste Weighing Station", SAMPLE_WEIGHING_PHOTO_URL)
+                showSampleImageDialog("Biomedical Waste Weighing Station", AppStrings.sample_weighing_photo)
             }
 
             val onCaptureAction = {
@@ -716,9 +716,10 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             }
 
             captureWeighingPhotoButton!!.setOnClickListener {
+                val photoPath = AppStrings.sample_weighing_photo.replace("/app","")
                 showSampleImageDialog(
                     title = "Biomedical Waste Weighing Station",
-                    photoPath = SAMPLE_WEIGHING_PHOTO_URL,
+                    photoPath = photoPath,
                     showCaptureButton = true,
                     onCaptureClick = onCaptureAction
                 )
@@ -727,7 +728,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             weighingPhotoRetakeBtn!!.setOnClickListener {
                 showSampleImageDialog(
                     title = "Biomedical Waste Weighing Station",
-                    photoPath = SAMPLE_WEIGHING_PHOTO_URL,
+                    photoPath = AppStrings.sample_weighing_photo.replace("/app",""),
                     showCaptureButton = true,
                     onCaptureClick = onCaptureAction
                 )
@@ -1888,7 +1889,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
     private fun preloadSamplePhoto() {
         if (isAdded && context != null) {
             Glide.with(requireContext())
-                .load(SAMPLE_WEIGHING_PHOTO_URL)
+                .load(AppStrings.sample_weighing_photo)
                 .diskCacheStrategy(DiskCacheStrategy.ALL)
                 .priority(Priority.HIGH)
                 .preload()
@@ -1938,7 +1939,6 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
             progressBar.visibility = View.VISIBLE
         }
 
-        // Initially hide capture button while loading
         captureBtn?.visibility = View.GONE
         if (showCaptureButton && captureBtn != null) {
             captureBtn.setOnClickListener {
@@ -1985,6 +1985,5 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
     companion object {
         private const val TAG = "CbwtfHcfScanFragment"
-        private const val SAMPLE_WEIGHING_PHOTO_URL = "http://staging16.dgmhup.in/images/Biomedical%20Waste%20Weighing%20Station.png"
     }
 }

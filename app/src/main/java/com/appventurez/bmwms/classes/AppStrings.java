@@ -34,6 +34,7 @@ public class AppStrings {
     public final static String set_hospital_location = base_url+"Cbwtf_api/set_hospital_location";
     public final static String send_query = base_url+"Cbwtf_api/send_query";
     public final static String getGet_report_PDF = base_url+"App_Cbwtf/get_hcf";
+    public final static String sample_weighing_photo = site_url + "images/Biomedical%20Waste%20Weighing%20Station.png";
 
     public final static String userName = "userName";
     public final static String userMobile = "userMobile";
