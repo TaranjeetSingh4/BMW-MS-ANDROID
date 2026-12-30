@@ -1961,6 +1961,10 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
                     isFirstResource: Boolean
                 ): Boolean {
                     progressBar?.visibility = View.GONE
+                    Log.e(TAG, "Glide failed to load image: $fullUrl", e)
+                    e?.rootCauses?.forEach { cause ->
+                        Log.e(TAG, "Glide root cause: ${cause.message}", cause)
+                    }
                     return false
                 }
 
