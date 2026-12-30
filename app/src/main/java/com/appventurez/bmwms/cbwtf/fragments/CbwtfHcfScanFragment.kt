@@ -723,6 +723,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
                     showCaptureButton = true,
                     onCaptureClick = onCaptureAction
                 )
+//                dispatchTakePictureIntent()
             }
 
             weighingPhotoRetakeBtn!!.setOnClickListener {
@@ -1956,7 +1957,7 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
                 override fun onLoadFailed(
                     e: com.bumptech.glide.load.engine.GlideException?,
                     model: Any?,
-                    target: com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable>?,
+                    target: com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable>,
                     isFirstResource: Boolean
                 ): Boolean {
                     progressBar?.visibility = View.GONE
@@ -1965,9 +1966,9 @@ class CbwtfHcfScanFragment : Fragment(), BluetoothDevicesAdapter.EventListener, 
 
                 override fun onResourceReady(
                     resource: android.graphics.drawable.Drawable,
-                    model: Any?,
+                    model: Any,
                     target: com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable>?,
-                    dataSource: com.bumptech.glide.load.DataSource?,
+                    dataSource: com.bumptech.glide.load.DataSource,
                     isFirstResource: Boolean
                 ): Boolean {
                     progressBar?.visibility = View.GONE
